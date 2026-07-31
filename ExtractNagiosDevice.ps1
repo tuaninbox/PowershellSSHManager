@@ -9,7 +9,7 @@ param(
     [string[]]$ExcludePatterns,
     [string[]]$HostGroups,
     [string]$OutputFile,
-    [string]$NagiosHost,
+    [string]$NagiosHost
 )
 
 function Parse-IniFile ($file) {
