@@ -257,9 +257,6 @@ function Get-NagiosHostGroup {
 
         [Parameter()]
         [string]$NagiosHost
-
-        # [Parameter()]
-        # [string]$HostgroupName
     )
 
     if ([string]::IsNullOrWhiteSpace($NagiosHost)) {
@@ -272,246 +269,242 @@ function Get-NagiosHostGroup {
 
     $resolvedToken = Get-EffectiveNagiosApiToken -ConfiguredToken $ApiToken -ConfiguredAuthType $ApiAuthType -ConfiguredUser $ApiUser -ConfiguredPassword $ApiPassword
 
-    $queryParams = @{
-        pretty = '1'
+    $targetGroupNames = @($HostGroups | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($targetGroupNames.Count -eq 0) {
+        $targetGroupNames = @('')
     }
 
-    if ($ApiAuthType -eq 'apikey' -or $ApiAuthType -eq 'token') {
-        $queryParams['apikey'] = $resolvedToken
-    }
-
-    if ($HostGroups -and $HostGroups.Count -gt 1) {
-        $queryParams['hostgroup_name'] = $HostgroupName[0]
-    }
-
-    $requestUri = [System.UriBuilder]::new($ApiUrl)
-    $requestUri.Query = [System.Web.HttpUtility]::ParseQueryString($requestUri.Query).ToString()
-    if ($requestUri.Query) {
-        $requestUri.Query = $requestUri.Query.TrimStart('?')
-    }
-
-    $queryString = [System.Web.HttpUtility]::ParseQueryString([string]::Empty)
-    foreach ($key in $queryParams.Keys) {
-        if ($null -ne $queryParams[$key]) {
-            $queryString[$key] = [string]$queryParams[$key]
-        }
-    }
-
-    if ($requestUri.Query) {
-        $requestUri.Query = "$($requestUri.Query)&$($queryString.ToString())"
-    }
-    else {
-        $requestUri.Query = $queryString.ToString()
-    }
-
-    $requestParams = @{
-        Uri = $requestUri.Uri.AbsoluteUri
-        Method = 'Get'
-        TimeoutSec = $TimeoutSeconds
-    }
-
-    $headers = @{}
-    if ($ApiAuthType -eq 'token' -and -not [string]::IsNullOrWhiteSpace($resolvedToken)) {
-        $headers['Authorization'] = "Bearer $resolvedToken"
-    }
-    elseif ($ApiAuthType -eq 'apikey' -and -not [string]::IsNullOrWhiteSpace($resolvedToken)) {
-        $headers['X-Api-Key'] = $resolvedToken
-    }
-    elseif ($resolvedToken -and $resolvedToken.PSObject.Properties.Name -contains 'Username') {
-        $requestParams['Credential'] = [pscredential]::new($resolvedToken.Username, (ConvertTo-SecureString $resolvedToken.Password -AsPlainText -Force))
-    }
-
-    if ($headers.Count -gt 0) {
-        $requestParams['Headers'] = $headers
-    }
-
-    try {
-        $response = Invoke-RestMethod @requestParams -UseBasicParsing
-    }
-    catch {
-        throw "Unable to query Nagios API: $($_.Exception.Message)"
-    }
-
-    $container = $response
-    if ($null -ne $response) {
-        foreach ($propertyName in @('data', 'result', 'objects', 'hosts', 'hostlist')) {
-            if ($response.PSObject.Properties.Name -contains $propertyName) {
-                $container = $response.$propertyName
-                break
-            }
-        }
-    }
-
-    if ($container -and $container.PSObject.Properties.Name -contains 'hosts') {
-        $container = $container.hosts
-    }
-    elseif ($container -and $container.PSObject.Properties.Name -contains 'host') {
-        $container = $container.host
-    }
-
-    $hostRecords = @()
-    if ($container -is [System.Collections.IEnumerable] -and -not ($container -is [string])) {
-        $hostRecords = @($container)
-    }
-    else {
-        $hostRecords = @($container)
-    }
-
+    $allResults = @()
     $hostDetails = Get-NagiosHostDetails -NagiosHost $NagiosHost -ApiUser $ApiUser -ApiPassword $ApiPassword -ApiToken $ApiToken -ApiAuthType $ApiAuthType -TimeoutSeconds $TimeoutSeconds
 
-    $filteredHosts = foreach ($entry in $hostRecords) {
-        if ($null -eq $entry) { continue }
+    foreach ($group in $targetGroupNames) {
+        Write-Host "Querying Nagios hostgroup: $group" -ForegroundColor Cyan
 
-        $entryGroupName = $null
-        foreach ($propName in @('hostgroup_name', 'hostgroupName', 'name')) {
-            if ($entry.PSObject.Properties.Name -contains $propName) {
-                $entryGroupName = [string]$entry.$propName
-                break
+        $queryParams = @{ pretty = '1' }
+        if ($ApiAuthType -eq 'apikey' -or $ApiAuthType -eq 'token') {
+            $queryParams['apikey'] = $resolvedToken
+        }
+        if (-not [string]::IsNullOrWhiteSpace($group)) {
+            $queryParams['hostgroup_name'] = $group
+        }
+
+        $requestUri = [System.UriBuilder]::new($ApiUrl)
+        $requestUri.Query = [System.Web.HttpUtility]::ParseQueryString($requestUri.Query).ToString()
+        if ($requestUri.Query) {
+            $requestUri.Query = $requestUri.Query.TrimStart('?')
+        }
+
+        $queryString = [System.Web.HttpUtility]::ParseQueryString([string]::Empty)
+        foreach ($key in $queryParams.Keys) {
+            if ($null -ne $queryParams[$key]) {
+                $queryString[$key] = [string]$queryParams[$key]
             }
         }
 
-        $targetGroupNames = @($HostGroups | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if ($requestUri.Query) {
+            $requestUri.Query = "$($requestUri.Query)&$($queryString.ToString())"
+        }
+        else {
+            $requestUri.Query = $queryString.ToString()
+        }
 
-        if ($targetGroupNames.Count -gt 0) {
-            $matchesRequestedGroup = $false
-            foreach ($targetGroupName in $targetGroupNames) {
-                if (-not [string]::IsNullOrWhiteSpace($entryGroupName) -and $entryGroupName.ToLowerInvariant() -eq $targetGroupName.ToLowerInvariant()) {
-                    $matchesRequestedGroup = $true
+        $requestParams = @{
+            Uri = $requestUri.Uri.AbsoluteUri
+            Method = 'Get'
+            TimeoutSec = $TimeoutSeconds
+        }
+
+        $headers = @{}
+        if ($ApiAuthType -eq 'token' -and -not [string]::IsNullOrWhiteSpace($resolvedToken)) {
+            $headers['Authorization'] = "Bearer $resolvedToken"
+        }
+        elseif ($ApiAuthType -eq 'apikey' -and -not [string]::IsNullOrWhiteSpace($resolvedToken)) {
+            $headers['X-Api-Key'] = $resolvedToken
+        }
+        elseif ($resolvedToken -and $resolvedToken.PSObject.Properties.Name -contains 'Username') {
+            $requestParams['Credential'] = [pscredential]::new($resolvedToken.Username, (ConvertTo-SecureString $resolvedToken.Password -AsPlainText -Force))
+        }
+
+        if ($headers.Count -gt 0) {
+            $requestParams['Headers'] = $headers
+        }
+
+        try {
+            $response = Invoke-RestMethod @requestParams -UseBasicParsing
+        }
+        catch {
+            throw "Unable to query Nagios API for host group '$group': $($_.Exception.Message)"
+        }
+
+        $container = $response
+        if ($null -ne $response) {
+            foreach ($propertyName in @('data', 'result', 'objects', 'hosts', 'hostlist')) {
+                if ($response.PSObject.Properties.Name -contains $propertyName) {
+                    $container = $response.$propertyName
                     break
                 }
             }
-            if (-not $matchesRequestedGroup) { continue }
         }
 
-        $hostName = $null
-        foreach ($propName in @('name', 'host_name', 'hostName', 'display_name', 'hostgroup_name', 'hostgroupName')) {
-            if ($entry.PSObject.Properties.Name -contains $propName) {
-                $hostName = [string]$entry.$propName
-                break
-            }
+        if ($container -and $container.PSObject.Properties.Name -contains 'hosts') {
+            $container = $container.hosts
+        }
+        elseif ($container -and $container.PSObject.Properties.Name -contains 'host') {
+            $container = $container.host
         }
 
-        $alias = $null
-        foreach ($propName in @('alias', 'display_name', 'host_alias')) {
-            if ($entry.PSObject.Properties.Name -contains $propName) {
-                $alias = [string]$entry.$propName
-                break
-            }
+        $hostRecords = @()
+        if ($container -is [System.Collections.IEnumerable] -and -not ($container -is [string])) {
+            $hostRecords = @($container)
+        }
+        else {
+            $hostRecords = @($container)
         }
 
-        $address = $null
-        foreach ($propName in @('address', 'host_address', 'hostAddress', 'ip_address', 'ip')) {
-            if ($entry.PSObject.Properties.Name -contains $propName) {
-                $address = [string]$entry.$propName
-                break
-            }
-        }
+        foreach ($entry in $hostRecords) {
+            if ($null -eq $entry) { continue }
 
-        $memberHosts = @()
-        foreach ($propName in @('members', 'hosts')) {
-            if ($entry.PSObject.Properties.Name -contains $propName) {
-                $rawValue = $entry.$propName
-                if ($rawValue -is [string]) {
-                    $memberHosts = @($rawValue -split '[,;]') | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+            $entryGroupName = $null
+            foreach ($propName in @('hostgroup_name', 'hostgroupName', 'name')) {
+                if ($entry.PSObject.Properties.Name -contains $propName) {
+                    $entryGroupName = [string]$entry.$propName
+                    break
                 }
-                elseif ($rawValue -is [System.Collections.IEnumerable] -and -not ($rawValue -is [string])) {
-                    $memberHosts = @($rawValue | ForEach-Object {
-                        if ($_ -is [string]) { $_ } elseif ($_.PSObject.Properties.Name -contains 'name') { $_.name } elseif ($_.PSObject.Properties.Name -contains 'host_name') { $_.host_name } elseif ($_.PSObject.Properties.Name -contains 'hostName') { $_.hostName } elseif ($_.PSObject.Properties.Name -contains 'display_name') { $_.display_name } else { [string]$_ }
-                    })
-                }
-                break
             }
-        }
+            if ([string]::IsNullOrWhiteSpace($entryGroupName) -and -not [string]::IsNullOrWhiteSpace($group)) {
+                $entryGroupName = $group
+            }
 
-        if ($memberHosts.Count -gt 0) {
-            foreach ($memberHost in $memberHosts) {
-                if ([string]::IsNullOrWhiteSpace($memberHost)) { continue }
+            $hostName = $null
+            foreach ($propName in @('name', 'host_name', 'hostName', 'display_name', 'hostgroup_name', 'hostgroupName')) {
+                if ($entry.PSObject.Properties.Name -contains $propName) {
+                    $hostName = [string]$entry.$propName
+                    break
+                }
+            }
 
-                $shouldFilter = $false
-                foreach ($excludePattern in $ExcludePatterns) {
-                    if ([string]::IsNullOrWhiteSpace($excludePattern)) { continue }
+            $alias = $null
+            foreach ($propName in @('alias', 'display_name', 'host_alias')) {
+                if ($entry.PSObject.Properties.Name -contains $propName) {
+                    $alias = [string]$entry.$propName
+                    break
+                }
+            }
 
-                    try {
-                        if ($memberHost -match $excludePattern) {
-                            $shouldFilter = $true
-                            break
+            $address = $null
+            foreach ($propName in @('address', 'host_address', 'hostAddress', 'ip_address', 'ip')) {
+                if ($entry.PSObject.Properties.Name -contains $propName) {
+                    $address = [string]$entry.$propName
+                    break
+                }
+            }
+
+            $memberHosts = @()
+            foreach ($propName in @('members', 'hosts')) {
+                if ($entry.PSObject.Properties.Name -contains $propName) {
+                    $rawValue = $entry.$propName
+                    if ($rawValue -is [string]) {
+                        $memberHosts = @($rawValue -split '[,;]') | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+                    }
+                    elseif ($rawValue -is [System.Collections.IEnumerable] -and -not ($rawValue -is [string])) {
+                        $memberHosts = @($rawValue | ForEach-Object {
+                            if ($_ -is [string]) { $_ } elseif ($_.PSObject.Properties.Name -contains 'name') { $_.name } elseif ($_.PSObject.Properties.Name -contains 'host_name') { $_.host_name } elseif ($_.PSObject.Properties.Name -contains 'hostName') { $_.hostName } elseif ($_.PSObject.Properties.Name -contains 'display_name') { $_.display_name } else { [string]$_ }
+                        })
+                    }
+                    break
+                }
+            }
+
+            if ($memberHosts.Count -gt 0) {
+                foreach ($memberHost in $memberHosts) {
+                    if ([string]::IsNullOrWhiteSpace($memberHost)) { continue }
+
+                    $shouldFilter = $false
+                    foreach ($excludePattern in $ExcludePatterns) {
+                        if ([string]::IsNullOrWhiteSpace($excludePattern)) { continue }
+
+                        try {
+                            if ($memberHost -match $excludePattern) {
+                                $shouldFilter = $true
+                                break
+                            }
+                        }
+                        catch {
+                            Write-Warning "Invalid exclusion regex '$excludePattern': $($_.Exception.Message)"
                         }
                     }
-                    catch {
-                        Write-Warning "Invalid exclusion regex '$excludePattern': $($_.Exception.Message)"
+                    if ($shouldFilter) { continue }
+
+                    $detailInfo = $null
+                    if ($hostDetails -and $hostDetails.ContainsKey([string]$memberHost)) {
+                        $detailInfo = $hostDetails[[string]$memberHost]
+                    }
+
+                    $detailAlias = $alias
+                    $detailAddress = $address
+                    if ($detailInfo) {
+                        if ([string]::IsNullOrWhiteSpace($detailAlias) -and $detailInfo.PSObject.Properties.Name -contains 'Alias') {
+                            $detailAlias = $detailInfo.Alias
+                        }
+                        if ([string]::IsNullOrWhiteSpace($detailAddress) -and $detailInfo.PSObject.Properties.Name -contains 'Address') {
+                            $detailAddress = $detailInfo.Address
+                        }
+                    }
+
+                    $allResults += [pscustomobject]@{
+                        Name = [string]$memberHost
+                        HostGroups = if ($entryGroupName) { $entryGroupName } else { $hostName }
+                        Alias = $detailAlias
+                        Address = $detailAddress
                     }
                 }
-                if ($shouldFilter) { continue }
+                continue
+            }
 
-                $detailInfo = $null
-                if ($hostDetails -and $hostDetails.ContainsKey([string]$memberHost)) {
-                    $detailInfo = $hostDetails[[string]$memberHost]
-                }
+            if ([string]::IsNullOrWhiteSpace($hostName)) { continue }
 
-                $detailAlias = $alias
-                $detailAddress = $address
-                if ($detailInfo) {
-                    if ([string]::IsNullOrWhiteSpace($detailAlias) -and $detailInfo.PSObject.Properties.Name -contains 'Alias') {
-                        $detailAlias = $detailInfo.Alias
-                    }
-                    if ([string]::IsNullOrWhiteSpace($detailAddress) -and $detailInfo.PSObject.Properties.Name -contains 'Address') {
-                        $detailAddress = $detailInfo.Address
+            $shouldFilter = $false
+            foreach ($excludePattern in $ExcludePatterns) {
+                if ([string]::IsNullOrWhiteSpace($excludePattern)) { continue }
+
+                try {
+                    if ($hostName -match $excludePattern) {
+                        $shouldFilter = $true
+                        break
                     }
                 }
-
-                [pscustomobject]@{
-                    Name = [string]$memberHost
-                    HostGroups = if ($entryGroupName) { $entryGroupName } else { $hostName }
-                    Alias = $detailAlias
-                    Address = $detailAddress
+                catch {
+                    Write-Warning "Invalid exclusion regex '$excludePattern': $($_.Exception.Message)"
                 }
             }
-            continue
-        }
+            if ($shouldFilter) { continue }
 
-        if ([string]::IsNullOrWhiteSpace($hostName)) { continue }
+            $detailInfo = $null
+            if ($hostDetails -and $hostDetails.ContainsKey([string]$hostName)) {
+                $detailInfo = $hostDetails[[string]$hostName]
+            }
 
-        $shouldFilter = $false
-        foreach ($excludePattern in $ExcludePatterns) {
-            if ([string]::IsNullOrWhiteSpace($excludePattern)) { continue }
-
-            try {
-                if ($hostName -match $excludePattern) {
-                    $shouldFilter = $true
-                    break
+            $detailAlias = $alias
+            $detailAddress = $address
+            if ($detailInfo) {
+                if ([string]::IsNullOrWhiteSpace($detailAlias) -and $detailInfo.PSObject.Properties.Name -contains 'Alias') {
+                    $detailAlias = $detailInfo.Alias
+                }
+                if ([string]::IsNullOrWhiteSpace($detailAddress) -and $detailInfo.PSObject.Properties.Name -contains 'Address') {
+                    $detailAddress = $detailInfo.Address
                 }
             }
-            catch {
-                Write-Warning "Invalid exclusion regex '$excludePattern': $($_.Exception.Message)"
-            }
-        }
-        if ($shouldFilter) { continue }
 
-        $detailInfo = $null
-        if ($hostDetails -and $hostDetails.ContainsKey([string]$hostName)) {
-            $detailInfo = $hostDetails[[string]$hostName]
-        }
-
-        $detailAlias = $alias
-        $detailAddress = $address
-        if ($detailInfo) {
-            if ([string]::IsNullOrWhiteSpace($detailAlias) -and $detailInfo.PSObject.Properties.Name -contains 'Alias') {
-                $detailAlias = $detailInfo.Alias
+            $allResults += [pscustomobject]@{
+                Name = $hostName
+                HostGroups = if ($entryGroupName) { $entryGroupName } else { ($HostGroups -join ',') }
+                Alias = $detailAlias
+                Address = $detailAddress
             }
-            if ([string]::IsNullOrWhiteSpace($detailAddress) -and $detailInfo.PSObject.Properties.Name -contains 'Address') {
-                $detailAddress = $detailInfo.Address
-            }
-        }
-
-        [pscustomobject]@{
-            Name = $hostName
-            HostGroups = ($hostGroups -join ',')
-            Alias = $detailAlias
-            Address = $detailAddress
         }
     }
 
-    return @($filteredHosts)
+    return @($allResults)
 }
 
 function Get-DeviceList {
@@ -562,7 +555,7 @@ function Get-DeviceList {
             Description = if ($device.PSObject.Properties.Name -contains 'Alias' -and -not [string]::IsNullOrWhiteSpace($device.Alias)) { $device.Alias } else { '' }
             IP = if ($device.PSObject.Properties.Name -contains 'Address' -and -not [string]::IsNullOrWhiteSpace($device.Address)) { $device.Address } else { '' }
             Cred = 'c1'
-            Group = if ($device.PSObject.Properties.Name -contains 'HostGroups' -and -not [string]::IsNullOrWhiteSpace($device.HostGroups)) { $device.HostGroups } else { $HostgroupName }
+            Group = if ($device.PSObject.Properties.Name -contains 'HostGroups' -and -not [string]::IsNullOrWhiteSpace($device.HostGroups)) { $device.HostGroups } else { ($HostGroups -join ',') }
         }
         $index++
     }
@@ -583,6 +576,8 @@ $cfg = $config['CONFIG']
 
 $resolvedNagiosHost = if ($NagiosHost) { $NagiosHost } else { $cfg['nagios_host'] }
 $resolvedApiUrl = if ($ApiUrl) { $ApiUrl } else { $cfg['nagios_api_url'] }
+$resolvedApiUser = if ($ApiUser) { $ApiUser } else { $cfg['nagios_api_user'] }
+$resolvedApiPassword = if ($ApiPassword) { $ApiPassword } else { $cfg['nagios_api_password'] }
 $resolvedApiToken = if ($ApiToken) { $ApiToken } else { $cfg['nagios_api_token'] }
 $resolvedApiAuthType = if ($ApiAuthType) { $ApiAuthType } else { if ($cfg['nagios_api_auth_type']) { $cfg['nagios_api_auth_type'] } else { 'basic' } }
 $resolvedTimeoutSeconds = if ($TimeoutSeconds -ne 30) { $TimeoutSeconds } else { if ($cfg['nagios_api_timeout']) { [int]$cfg['nagios_api_timeout'] } else { 30 } }
